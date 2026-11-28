@@ -1,0 +1,548 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_PACIENTES 256
+#define MAX_HEAP 512
+#define MAX_ESPECIALIDADES 16
+
+typedef struct {
+    int id;
+    char nome[50];
+    char especialidade[24];
+    int risco;
+    int minuto_chegada;
+    int versao;
+    int ativo;
+} Paciente;
+
+typedef struct {
+    char especialidade[24];
+    int leitos_livres;
+} ControleEspecialidade;
+
+static double calcular_prioridade(int risco, int minuto_chegada, int minuto_atual) {
+    int espera = minuto_atual - minuto_chegada;
+    if (espera < 0) espera = 0;
+
+    double bonus_espera = (espera / 30.0) * 0.25;
+    if (bonus_espera > 0.75) bonus_espera = 0.75;
+
+    double base_risco = (double)(5 - risco);
+    if (base_risco < 0.0) base_risco = 0.0;
+
+    return base_risco + bonus_espera;
+}
+
+static int comparar_urgencia(double prio_a, int chegada_a, double prio_b, int chegada_b) {
+    if (prio_a != prio_b) return prio_a > prio_b;
+    return chegada_a < chegada_b;
+}
+
+typedef struct NoFIFO {
+    Paciente dados;
+    struct NoFIFO *prox;
+} NoFIFO;
+
+typedef struct {
+    NoFIFO *inicio;
+    NoFIFO *fim;
+    int tamanho;
+} FilaFIFO;
+
+void inicializar_fifo(FilaFIFO *f) {
+    f->inicio = NULL;
+    f->fim = NULL;
+    f->tamanho = 0;
+}
+
+int enfileirar_fifo(FilaFIFO *f, Paciente p) {
+    NoFIFO *novo = (NoFIFO *)malloc(sizeof(NoFIFO));
+    if (!novo) return 0;
+
+    novo->dados = p;
+    novo->prox = NULL;
+
+    if (f->fim == NULL) {
+        f->inicio = novo;
+        f->fim = novo;
+    } else {
+        f->fim->prox = novo;
+        f->fim = novo;
+    }
+    f->tamanho++;
+    return 1;
+}
+
+int desenfileirar_fifo(FilaFIFO *f, Paciente *removido) {
+    if (f->inicio == NULL) return 0;
+
+    NoFIFO *temp = f->inicio;
+    if (removido) *removido = temp->dados;
+
+    f->inicio = f->inicio->prox;
+    if (f->inicio == NULL) {
+        f->fim = NULL;
+    }
+    free(temp);
+    f->tamanho--;
+    return 1;
+}
+
+void exibir_fifo(const FilaFIFO *f) {
+    printf("FIFO (qtd=%d, ordem de chegada):\n", f->tamanho);
+    NoFIFO *atual = f->inicio;
+    while (atual != NULL) {
+        printf("  [ID:%d %s R:%d @%dmin]\n",
+               atual->dados.id, atual->dados.nome, atual->dados.risco, atual->dados.minuto_chegada);
+        atual = atual->prox;
+    }
+}
+
+void liberar_fifo(FilaFIFO *f) {
+    Paciente descartado;
+    while (desenfileirar_fifo(f, &descartado)) {}
+}
+
+typedef struct NoDuplo {
+    Paciente dados;
+    double prioridade;
+    struct NoDuplo *ant;
+    struct NoDuplo *prox;
+} NoDuplo;
+
+typedef struct {
+    NoDuplo *cabeca;
+    NoDuplo *cauda;
+    int tamanho;
+} ListaDuplaOrdenada;
+
+void inicializar_lista_dupla(ListaDuplaOrdenada *l) {
+    l->cabeca = NULL;
+    l->cauda = NULL;
+    l->tamanho = 0;
+}
+
+int inserir_lista_dupla(ListaDuplaOrdenada *l, Paciente p, int minuto_atual) {
+    NoDuplo *novo = (NoDuplo *)malloc(sizeof(NoDuplo));
+    if (!novo) return 0;
+
+    novo->dados = p;
+    novo->prioridade = calcular_prioridade(p.risco, p.minuto_chegada, minuto_atual);
+    novo->ant = NULL;
+    novo->prox = NULL;
+
+    if (l->cabeca == NULL) {
+        l->cabeca = novo;
+        l->cauda = novo;
+        l->tamanho++;
+        return 1;
+    }
+
+    if (comparar_urgencia(novo->prioridade, novo->dados.minuto_chegada,
+                          l->cabeca->prioridade, l->cabeca->dados.minuto_chegada)) {
+        novo->prox = l->cabeca;
+        l->cabeca->ant = novo;
+        l->cabeca = novo;
+        l->tamanho++;
+        return 1;
+    }
+
+    NoDuplo *atual = l->cabeca;
+    while (atual->prox != NULL &&
+           !comparar_urgencia(novo->prioridade, novo->dados.minuto_chegada,
+                              atual->prox->prioridade, atual->prox->dados.minuto_chegada)) {
+        atual = atual->prox;
+    }
+
+    novo->prox = atual->prox;
+    novo->ant = atual;
+    if (atual->prox != NULL) {
+        atual->prox->ant = novo;
+    } else {
+        l->cauda = novo;
+    }
+    atual->prox = novo;
+    l->tamanho++;
+    return 1;
+}
+
+int remover_primeiro_lista_dupla(ListaDuplaOrdenada *l, Paciente *removido) {
+    if (l->cabeca == NULL) return 0;
+
+    NoDuplo *temp = l->cabeca;
+    if (removido) *removido = temp->dados;
+
+    l->cabeca = l->cabeca->prox;
+    if (l->cabeca != NULL) {
+        l->cabeca->ant = NULL;
+    } else {
+        l->cauda = NULL;
+    }
+    free(temp);
+    l->tamanho--;
+    return 1;
+}
+
+void exibir_lista_dupla(const ListaDuplaOrdenada *l) {
+    printf("Lista Dupla Ordenada (qtd=%d, maior prioridade primeiro):\n", l->tamanho);
+    NoDuplo *atual = l->cabeca;
+    while (atual != NULL) {
+        printf("  [ID:%d %s Prio:%.2f R:%d]\n",
+               atual->dados.id, atual->dados.nome, atual->prioridade, atual->dados.risco);
+        atual = atual->prox;
+    }
+}
+
+void liberar_lista_dupla(ListaDuplaOrdenada *l) {
+    Paciente descartado;
+    while (remover_primeiro_lista_dupla(l, &descartado)) {}
+}
+
+typedef struct {
+    int id_paciente;
+    int versao;
+    int minuto_chegada;
+    double prioridade;
+} NoHeap;
+
+typedef struct {
+    Paciente pacientes[MAX_PACIENTES];
+    int qtd_pacientes;
+
+    NoHeap heap[MAX_HEAP];
+    int tamanho_heap;
+
+    ControleEspecialidade leitos[MAX_ESPECIALIDADES];
+    int qtd_especialidades;
+} SistemaRegulacao;
+
+static int maior_urgencia_heap(NoHeap a, NoHeap b) {
+    return comparar_urgencia(a.prioridade, a.minuto_chegada, b.prioridade, b.minuto_chegada);
+}
+
+static void trocar_no(NoHeap *a, NoHeap *b) {
+    NoHeap tmp = *a;
+    *a = *b;
+    *b = tmp;
+}
+
+static void subir_heap(SistemaRegulacao *sys, int idx) {
+    while (idx > 0) {
+        int pai = (idx - 1) / 2;
+        if (maior_urgencia_heap(sys->heap[idx], sys->heap[pai])) {
+            trocar_no(&sys->heap[idx], &sys->heap[pai]);
+            idx = pai;
+        } else {
+            break;
+        }
+    }
+}
+
+static void descer_heap(SistemaRegulacao *sys, int idx) {
+    while (1) {
+        int esq = 2 * idx + 1;
+        int dir = 2 * idx + 2;
+        int maior = idx;
+
+        if (esq < sys->tamanho_heap && maior_urgencia_heap(sys->heap[esq], sys->heap[maior])) {
+            maior = esq;
+        }
+        if (dir < sys->tamanho_heap && maior_urgencia_heap(sys->heap[dir], sys->heap[maior])) {
+            maior = dir;
+        }
+        if (maior != idx) {
+            trocar_no(&sys->heap[idx], &sys->heap[maior]);
+            idx = maior;
+        } else {
+            break;
+        }
+    }
+}
+
+void inicializar_sistema(SistemaRegulacao *sys) {
+    sys->qtd_pacientes = 0;
+    sys->tamanho_heap = 0;
+    sys->qtd_especialidades = 0;
+}
+
+int cadastrar_especialidade(SistemaRegulacao *sys, const char *esp, int leitos_livres) {
+    for (int i = 0; i < sys->qtd_especialidades; i++) {
+        if (strcmp(sys->leitos[i].especialidade, esp) == 0) {
+            sys->leitos[i].leitos_livres = leitos_livres;
+            return 1;
+        }
+    }
+    if (sys->qtd_especialidades >= MAX_ESPECIALIDADES) return 0;
+    strncpy(sys->leitos[sys->qtd_especialidades].especialidade, esp, 23);
+    sys->leitos[sys->qtd_especialidades].especialidade[23] = '\0';
+    sys->leitos[sys->qtd_especialidades].leitos_livres = leitos_livres;
+    sys->qtd_especialidades++;
+    return 1;
+}
+
+static int buscar_indice_especialidade(SistemaRegulacao *sys, const char *esp) {
+    for (int i = 0; i < sys->qtd_especialidades; i++) {
+        if (strcmp(sys->leitos[i].especialidade, esp) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int buscar_indice_paciente(SistemaRegulacao *sys, int id_paciente) {
+    for (int i = 0; i < sys->qtd_pacientes; i++) {
+        if (sys->pacientes[i].id == id_paciente) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void inserir_no_heap(SistemaRegulacao *sys, Paciente *p, int minuto_atual) {
+    if (sys->tamanho_heap >= MAX_HEAP) return;
+    NoHeap no;
+    no.id_paciente = p->id;
+    no.versao = p->versao;
+    no.minuto_chegada = p->minuto_chegada;
+    no.prioridade = calcular_prioridade(p->risco, p->minuto_chegada, minuto_atual);
+
+    sys->heap[sys->tamanho_heap] = no;
+    subir_heap(sys, sys->tamanho_heap);
+    sys->tamanho_heap++;
+}
+
+int admitir_paciente(
+    SistemaRegulacao *sys,
+    int id,
+    const char *nome,
+    const char *especialidade,
+    int risco,
+    int minuto_chegada,
+    int minuto_atual
+) {
+    if (sys->qtd_pacientes >= MAX_PACIENTES) return 0;
+    if (buscar_indice_paciente(sys, id) != -1) return 0;
+
+    Paciente p;
+    p.id = id;
+    strncpy(p.nome, nome, 49);
+    p.nome[49] = '\0';
+    strncpy(p.especialidade, especialidade, 23);
+    p.especialidade[23] = '\0';
+    p.risco = risco;
+    p.minuto_chegada = minuto_chegada;
+    p.versao = 1;
+    p.ativo = 1;
+
+    sys->pacientes[sys->qtd_pacientes] = p;
+    sys->qtd_pacientes++;
+
+    inserir_no_heap(sys, &sys->pacientes[sys->qtd_pacientes - 1], minuto_atual);
+    return 1;
+}
+
+int reclassificar_risco(SistemaRegulacao *sys, int id_paciente, int novo_risco, int minuto_atual) {
+    int idx = buscar_indice_paciente(sys, id_paciente);
+    if (idx == -1) return 0;
+
+    Paciente *p = &sys->pacientes[idx];
+    if (!p->ativo) return 0;
+
+    p->risco = novo_risco;
+    p->versao += 1;
+
+    inserir_no_heap(sys, p, minuto_atual);
+    return 1;
+}
+
+void recalcular_prioridades(SistemaRegulacao *sys, int minuto_atual) {
+    int novo_tamanho = 0;
+    for (int i = 0; i < sys->tamanho_heap; i++) {
+        NoHeap atual = sys->heap[i];
+        int idx_pac = buscar_indice_paciente(sys, atual.id_paciente);
+        if (idx_pac == -1) continue;
+
+        Paciente *p = &sys->pacientes[idx_pac];
+        if (!p->ativo || atual.versao != p->versao) continue;
+
+        atual.prioridade = calcular_prioridade(p->risco, p->minuto_chegada, minuto_atual);
+        sys->heap[novo_tamanho++] = atual;
+    }
+
+    sys->tamanho_heap = novo_tamanho;
+    for (int i = (sys->tamanho_heap / 2) - 1; i >= 0; i--) {
+        descer_heap(sys, i);
+    }
+}
+
+int alocar_leito_regulacao(SistemaRegulacao *sys, int minuto_atual, Paciente *atendido_out) {
+    recalcular_prioridades(sys, minuto_atual);
+
+    NoHeap adiados[MAX_HEAP];
+    int qtd_adiados = 0;
+    int alocou = 0;
+
+    while (sys->tamanho_heap > 0) {
+        NoHeap topo = sys->heap[0];
+        sys->tamanho_heap--;
+        if (sys->tamanho_heap > 0) {
+            sys->heap[0] = sys->heap[sys->tamanho_heap];
+            descer_heap(sys, 0);
+        }
+
+        int idx_pac = buscar_indice_paciente(sys, topo.id_paciente);
+        if (idx_pac == -1) continue;
+
+        Paciente *p = &sys->pacientes[idx_pac];
+        if (!p->ativo || topo.versao != p->versao) continue;
+
+        int idx_esp = buscar_indice_especialidade(sys, p->especialidade);
+        if (idx_esp != -1 && sys->leitos[idx_esp].leitos_livres > 0) {
+            sys->leitos[idx_esp].leitos_livres -= 1;
+            p->ativo = 0;
+            *atendido_out = *p;
+            alocou = 1;
+            break;
+        } else {
+            adiados[qtd_adiados++] = topo;
+        }
+    }
+
+    for (int i = 0; i < qtd_adiados; i++) {
+        if (sys->tamanho_heap < MAX_HEAP) {
+            sys->heap[sys->tamanho_heap] = adiados[i];
+            subir_heap(sys, sys->tamanho_heap);
+            sys->tamanho_heap++;
+        }
+    }
+
+    return alocou;
+}
+
+void imprimir_leitos(const SistemaRegulacao *sys) {
+    printf("Leitos livres por especialidade:\n");
+    for (int i = 0; i < sys->qtd_especialidades; i++) {
+        printf("  [%s: %d]\n", sys->leitos[i].especialidade, sys->leitos[i].leitos_livres);
+    }
+}
+
+static Paciente criar_paciente(int id, const char *nome, const char *esp, int risco, int chegada) {
+    Paciente p;
+    p.id = id;
+    strncpy(p.nome, nome, 49);
+    p.nome[49] = '\0';
+    strncpy(p.especialidade, esp, 23);
+    p.especialidade[23] = '\0';
+    p.risco = risco;
+    p.minuto_chegada = chegada;
+    p.versao = 1;
+    p.ativo = 1;
+    return p;
+}
+
+int main(void) {
+    const int minuto_atual = 150;
+
+    Paciente novos_8[8] = {
+        criar_paciente(5,  "Joao Mendes",     "UTI",     1, 50),
+        criar_paciente(6,  "Camila Rocha",    "CLINICA", 4, 55),
+        criar_paciente(7,  "Lucas Ferreira",  "CARDIO",  1, 65),
+        criar_paciente(8,  "Fernanda Costa",  "CLINICA", 2, 70),
+        criar_paciente(9,  "Rafael Almeida",  "UTI",     3, 80),
+        criar_paciente(10, "Juliana Santos",  "CARDIO",  2, 95),
+        criar_paciente(11, "Pedro Henrique",  "CLINICA", 1, 110),
+        criar_paciente(12, "Larissa Pereira", "UTI",     2, 125)
+    };
+
+    printf("\n1. FILA SIMPLES ENCADEADA (FIFO)\n");
+    FilaFIFO fila_fifo;
+    inicializar_fifo(&fila_fifo);
+
+    enfileirar_fifo(&fila_fifo, criar_paciente(1, "Carlos Silva", "CLINICA", 3, 0));
+    enfileirar_fifo(&fila_fifo, criar_paciente(2, "Ana Oliveira", "CARDIO",  2, 15));
+    enfileirar_fifo(&fila_fifo, criar_paciente(3, "Marcos Souza", "UTI",     1, 30));
+    enfileirar_fifo(&fila_fifo, criar_paciente(4, "Beatriz Lima", "CLINICA", 3, 40));
+
+    for (int i = 0; i < 8; i++) {
+        enfileirar_fifo(&fila_fifo, novos_8[i]);
+    }
+    exibir_fifo(&fila_fifo);
+
+    Paciente saida_fifo;
+    if (desenfileirar_fifo(&fila_fifo, &saida_fifo)) {
+        printf("Proximo chamado na FIFO: %s (ID %d, Risco %d)\n",
+               saida_fifo.nome, saida_fifo.id, saida_fifo.risco);
+    }
+    liberar_fifo(&fila_fifo);
+
+    printf("\n2. LISTA DUPLAMENTE ENCADEADA ORDENADA\n");
+    ListaDuplaOrdenada lista_dupla;
+    inicializar_lista_dupla(&lista_dupla);
+
+    inserir_lista_dupla(&lista_dupla, criar_paciente(1, "Carlos Silva", "CLINICA", 3, 0), minuto_atual);
+    inserir_lista_dupla(&lista_dupla, criar_paciente(2, "Ana Oliveira", "CARDIO",  2, 15), minuto_atual);
+    inserir_lista_dupla(&lista_dupla, criar_paciente(3, "Marcos Souza", "UTI",     1, 30), minuto_atual);
+    inserir_lista_dupla(&lista_dupla, criar_paciente(4, "Beatriz Lima", "CLINICA", 3, 40), minuto_atual);
+
+    for (int i = 0; i < 8; i++) {
+        inserir_lista_dupla(&lista_dupla, novos_8[i], minuto_atual);
+    }
+    exibir_lista_dupla(&lista_dupla);
+
+    Paciente saida_dupla;
+    if (remover_primeiro_lista_dupla(&lista_dupla, &saida_dupla)) {
+        printf("Removido do inicio da Lista Dupla: %s (ID %d, Risco %d)\n",
+               saida_dupla.nome, saida_dupla.id, saida_dupla.risco);
+    }
+    liberar_lista_dupla(&lista_dupla);
+
+    printf("\n3. MAX-HEAP COM AGING (REGULACAO)\n");
+    SistemaRegulacao sys;
+    inicializar_sistema(&sys);
+
+    cadastrar_especialidade(&sys, "UTI", 2);
+    cadastrar_especialidade(&sys, "CARDIO", 1);
+    cadastrar_especialidade(&sys, "CLINICA", 3);
+
+    admitir_paciente(&sys, 1, "Carlos Silva", "CLINICA", 3, 0,  0);
+    admitir_paciente(&sys, 2, "Ana Oliveira", "CARDIO",  2, 15, 15);
+    admitir_paciente(&sys, 3, "Marcos Souza", "UTI",     1, 30, 30);
+    admitir_paciente(&sys, 4, "Beatriz Lima", "CLINICA", 3, 40, 40);
+
+    for (int i = 0; i < 8; i++) {
+        admitir_paciente(&sys,
+                         novos_8[i].id,
+                         novos_8[i].nome,
+                         novos_8[i].especialidade,
+                         novos_8[i].risco,
+                         novos_8[i].minuto_chegada,
+                         minuto_atual);
+    }
+
+    reclassificar_risco(&sys, 1, 2, minuto_atual);
+
+    printf("Estado inicial da regulacao (minuto %d, total=%d)\n",
+           minuto_atual, sys.qtd_pacientes);
+    imprimir_leitos(&sys);
+
+    Paciente regulado;
+    for (int passo = 1; passo <= 4; passo++) {
+        if (alocar_leito_regulacao(&sys, minuto_atual, &regulado)) {
+            printf("Ciclo %d -> Regulado: %s (ID %d) | Risco %d | Leito %s | Espera: %d min\n",
+                   passo,
+                   regulado.nome,
+                   regulado.id,
+                   regulado.risco,
+                   regulado.especialidade,
+                   minuto_atual - regulado.minuto_chegada);
+        } else {
+            printf("Ciclo %d -> Nenhum paciente compativel com leito livre no momento.\n", passo);
+        }
+    }
+
+    printf("\nEstado dos leitos apos regulacoes\n");
+    imprimir_leitos(&sys);
+
+    return 0;
+}
